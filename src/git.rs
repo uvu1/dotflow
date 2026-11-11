@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
-use std::process::Output;
+use std::process::{Command, Output, Stdio};
 
 pub fn normalize_remote(value: &str) -> Option<String> {
     let mut s = value.trim().trim_end_matches('/');
@@ -31,10 +31,40 @@ fn canonical_remote(value: &str) -> String {
     value.trim().trim_end_matches('/').to_owned()
 }
 
-pub fn git(r: &mut Runner, repo: &Path, args: &[&str]) -> Result<Output> {
+fn git_args<'a>(repo: &'a Path, args: &'a [&'a str]) -> Vec<&'a OsStr> {
     let mut a = vec![OsStr::new("-C"), repo.as_os_str()];
     a.extend(args.iter().map(OsStr::new));
-    r.capture("git", a, None, &BTreeMap::new())
+    a
+}
+pub fn git(r: &mut Runner, repo: &Path, args: &[&str]) -> Result<Output> {
+    r.capture("git", git_args(repo, args), None, &BTreeMap::new())
+}
+/// Starts git in the background with null stdio and never waits for it.
+pub fn git_spawn_detached(repo: &Path, args: &[&str], vars: &[(&str, &str)]) -> Result<()> {
+    let mut cmd = Command::new("git");
+    cmd.args(git_args(repo, args))
+        .envs(vars.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Keep terminal signals such as Ctrl+C away from the background job.
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW keeps a hidden console that git's own children inherit;
+        // DETACHED_PROCESS would cancel it and let them open visible consoles.
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
+        .map(drop)
+        .map_err(|e| Error(format!("cannot run git: {e}")))
 }
 pub fn validate_repo(r: &mut Runner, repo: &Path, cfg: &Config, require_clean: bool) -> Result<()> {
     let top = git(r, repo, &["rev-parse", "--show-toplevel"])?;
@@ -79,9 +109,7 @@ pub fn validate_repo(r: &mut Runner, repo: &Path, cfg: &Config, require_clean: b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{git_cmd, repository};
-    use std::process::Command;
-    use tempfile::TempDir;
+    use crate::testutil::{cloned_remote, commit_file, git_cmd, repository};
 
     #[test]
     fn remote_comparison_is_safe() {
@@ -117,55 +145,17 @@ mod tests {
     }
     #[test]
     fn real_git_ff_only_accepts_fast_forward_and_rejects_divergence() {
-        let t = TempDir::new().unwrap();
-        let remote = t.path().join("remote.git");
-        let seed = t.path().join("seed");
-        let local = t.path().join("local");
-        fs::create_dir(&remote).unwrap();
-        fs::create_dir(&seed).unwrap();
-        git_cmd(&remote, &["init", "--bare"]);
-        git_cmd(&seed, &["init", "-b", "master"]);
-        for dir in [&seed, &local] {
-            if dir.exists() {
-                git_cmd(dir, &["config", "user.name", "Test"]);
-                git_cmd(dir, &["config", "user.email", "test@example.invalid"]);
-                git_cmd(dir, &["config", "commit.gpgsign", "false"]);
-            }
-        }
-        fs::write(seed.join("file"), "one").unwrap();
-        git_cmd(&seed, &["add", "file"]);
-        git_cmd(&seed, &["commit", "-m", "one"]);
-        git_cmd(
-            &seed,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
-        git_cmd(&seed, &["push", "-u", "origin", "master"]);
-        let clone = Command::new("git")
-            .args(["clone", remote.to_str().unwrap(), local.to_str().unwrap()])
-            .output()
-            .unwrap();
-        assert!(
-            clone.status.success(),
-            "{}",
-            String::from_utf8_lossy(&clone.stderr)
-        );
-        git_cmd(&local, &["config", "user.name", "Test"]);
-        git_cmd(&local, &["config", "user.email", "test@example.invalid"]);
-        git_cmd(&local, &["config", "commit.gpgsign", "false"]);
-        fs::write(seed.join("file"), "two").unwrap();
-        git_cmd(&seed, &["commit", "-am", "two"]);
-        git_cmd(&seed, &["push"]);
-        git_cmd(&local, &["pull", "--ff-only", "origin", "master"]);
-        fs::write(local.join("local"), "local").unwrap();
-        git_cmd(&local, &["add", "local"]);
-        git_cmd(&local, &["commit", "-m", "local"]);
-        fs::write(seed.join("remote"), "remote").unwrap();
-        git_cmd(&seed, &["add", "remote"]);
-        git_cmd(&seed, &["commit", "-m", "remote"]);
-        git_cmd(&seed, &["push"]);
+        let rem = cloned_remote();
+        let (seed, local) = (&rem.seed, &rem.local);
+        commit_file(seed, "file", "two");
+        git_cmd(seed, &["push"]);
+        git_cmd(local, &["pull", "--ff-only", "origin", "master"]);
+        commit_file(local, "local", "local");
+        commit_file(seed, "remote", "remote");
+        git_cmd(seed, &["push"]);
         let diverged = Command::new("git")
             .arg("-C")
-            .arg(&local)
+            .arg(local)
             .args(["pull", "--ff-only", "origin", "master"])
             .output()
             .unwrap();

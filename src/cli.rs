@@ -1,4 +1,4 @@
-use crate::commands::{apply, doctor, dotfiles, init, status, update};
+use crate::commands::{apply, check, doctor, dotfiles, init, status, update};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::locator::resolve_repo;
@@ -47,11 +47,16 @@ pub(crate) enum Cmd {
         dry_run: bool,
     },
     Doctor,
+    /// Report upstream commits already fetched; refresh in the background. Always exits 0.
+    Check,
     Completion {
         shell: CompletionShell,
     },
     ShellInit {
         shell: String,
+        /// Omit the startup `dotflow check`.
+        #[arg(long)]
+        no_check: bool,
     },
 }
 #[derive(Clone, ValueEnum)]
@@ -89,8 +94,14 @@ pub fn run() -> Result<u8> {
             );
             Ok(0)
         }
-        Cmd::ShellInit { shell } => {
-            print!("{}", shell_init(shell)?);
+        Cmd::ShellInit { shell, no_check } => {
+            print!("{}", shell_init(shell, !no_check)?);
+            Ok(0)
+        }
+        Cmd::Check => {
+            // Runs on every shell start: never fail it and never print errors.
+            let _ = resolve_repo(cli.repo.clone())
+                .and_then(|repo| check::check(&repo, &Config::load(&repo)?));
             Ok(0)
         }
         _ => {

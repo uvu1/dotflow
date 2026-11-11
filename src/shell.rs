@@ -1,22 +1,40 @@
 use crate::error::{Error, Result};
 
-pub fn shell_init(shell: &str) -> Result<String> {
-    let s = match shell {
-        "bash" => {
-            "dotflow() { if [ \"${1-}\" = cd ]; then shift; cd \"$(command dotflow root \"$@\")\"; else command dotflow \"$@\"; fi; }\n"
-        }
-        "zsh" => {
-            "function dotflow { if [[ ${1-} == cd ]]; then shift; cd \"$(command dotflow root \"$@\")\"; else command dotflow \"$@\"; fi }\n"
-        }
-        "fish" => {
-            "function dotflow; if test (count $argv) -gt 0; and test \"$argv[1]\" = cd; set -e argv[1]; cd (command dotflow root $argv); else; command dotflow $argv; end; end\n"
-        }
-        "powershell" => {
-            "function dotflow { if ($args.Count -gt 0 -and $args[0] -eq 'cd') { Set-Location (& dotflow.exe root @($args | Select-Object -Skip 1)) } else { & dotflow.exe @args } }\n"
-        }
-        _ => return Err(Error(format!("unsupported shell: {shell}"))),
-    };
-    Ok(s.into())
+/// Shell name, the `cd`-aware wrapper function, and the startup update check.
+const SHELLS: [(&str, &str, &str); 4] = [
+    (
+        "bash",
+        "dotflow() { if [ \"${1-}\" = cd ]; then shift; cd \"$(command dotflow root \"$@\")\"; else command dotflow \"$@\"; fi; }\n",
+        POSIX_CHECK,
+    ),
+    (
+        "zsh",
+        "function dotflow { if [[ ${1-} == cd ]]; then shift; cd \"$(command dotflow root \"$@\")\"; else command dotflow \"$@\"; fi }\n",
+        POSIX_CHECK,
+    ),
+    (
+        "fish",
+        "function dotflow; if test (count $argv) -gt 0; and test \"$argv[1]\" = cd; set -e argv[1]; cd (command dotflow root $argv); else; command dotflow $argv; end; end\n",
+        POSIX_CHECK,
+    ),
+    (
+        "powershell",
+        "function dotflow { if ($args.Count -gt 0 -and $args[0] -eq 'cd') { Set-Location (& dotflow.exe root @($args | Select-Object -Skip 1)) } else { & dotflow.exe @args } }\n",
+        "& dotflow.exe check\n",
+    ),
+];
+const POSIX_CHECK: &str = "command dotflow check\n";
+
+pub fn shell_init(shell: &str, check: bool) -> Result<String> {
+    let (_, wrapper, check_line) = SHELLS
+        .iter()
+        .find(|(name, ..)| *name == shell)
+        .ok_or_else(|| Error(format!("unsupported shell: {shell}")))?;
+    Ok(if check {
+        format!("{wrapper}{check_line}")
+    } else {
+        (*wrapper).into()
+    })
 }
 
 #[cfg(test)]
@@ -25,9 +43,15 @@ mod tests {
 
     #[test]
     fn shell_functions_handle_no_args() {
-        for s in ["bash", "zsh", "fish", "powershell"] {
-            assert!(shell_init(s).unwrap().contains("dotflow"));
+        for (s, ..) in SHELLS {
+            let with = shell_init(s, true).unwrap();
+            let without = shell_init(s, false).unwrap();
+            assert!(without.contains("dotflow"));
+            assert!(with.starts_with(&without));
+            assert!(with.ends_with(" check\n"));
+            assert!(!without.contains(" check"));
         }
+        assert!(shell_init("nu", true).is_err());
     }
     #[cfg(unix)]
     #[test]
@@ -51,7 +75,7 @@ mod tests {
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         let script = format!(
             "set -u; {} dotflow >/dev/null; dotflow cd; pwd",
-            shell_init("bash").unwrap()
+            shell_init("bash", true).unwrap()
         );
         let o = Command::new("bash")
             .arg("-c")

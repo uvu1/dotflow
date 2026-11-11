@@ -105,8 +105,9 @@ dotflow status [--check]
 dotflow apply [TARGET...]
 dotflow update [--dry-run]
 dotflow doctor
+dotflow check                        report upstream commits (used at shell start)
 dotflow completion <bash|zsh|fish|powershell>
-dotflow shell-init <bash|zsh|fish|powershell>
+dotflow shell-init [--no-check] <bash|zsh|fish|powershell>
 ```
 
 `add` streams mise output and never stages Git. `edit`, apply/install operations,
@@ -130,6 +131,17 @@ PowerShell:
 ```powershell
 Invoke-Expression (& dotflow shell-init powershell | Out-String)
 ```
+
+The generated script also runs `dotflow check` once at shell start; pass
+`--no-check` to omit it. `check` never touches the network in the foreground: it
+counts the commits that the local `origin/<branch>` ref has beyond `HEAD` and, if
+any, prints `dotfiles: origin/<branch> is N commit(s) ahead — run "dotflow update"`
+to stderr. When `FETCH_HEAD` is missing or older than six hours, it starts a detached
+background `git fetch` of that branch, so the result appears in the next shell.
+GitHub origins are fetched anonymously over HTTPS so no SSH key, agent, or hardware
+token is involved (this works for public repositories); other origins are fetched
+from `origin`. Fetching never prompts (`GIT_TERMINAL_PROMPT=0`), and `check` prints
+nothing on errors and always exits 0.
 
 Generate static completion with `dotflow completion zsh` (or another shell).
 

@@ -84,8 +84,9 @@ impl Config {
             )));
         }
         if let Some(req) = &self.minimum_dotflow_version {
-            let requirement = VersionReq::parse(req)
-                .or_else(|_| VersionReq::parse(&format!(">={req}")))
+            // A bare version is a minimum; anything else is a full requirement.
+            let requirement = VersionReq::parse(&format!(">={req}"))
+                .or_else(|_| VersionReq::parse(req))
                 .map_err(|e| Error(format!("invalid minimum_dotflow_version: {e}")))?;
             let current = Version::parse(VERSION).map_err(|e| Error(e.to_string()))?;
             if !requirement.matches(&current) {
@@ -112,5 +113,25 @@ impl Config {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_minimum_version_accepts_newer_minor_releases() {
+        let validate = |req: &str| {
+            toml::from_str::<Config>(&format!(
+                "schema_version=1\nminimum_dotflow_version={req:?}\n[repository]\nbranch='master'\norigin='o'\n"
+            ))
+            .unwrap()
+            .validate()
+        };
+        validate("0.1.0").unwrap();
+        validate(VERSION).unwrap();
+        validate("<0.1.0").unwrap_err();
+        validate("99.0.0").unwrap_err();
     }
 }
