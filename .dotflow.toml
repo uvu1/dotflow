@@ -18,6 +18,10 @@ add_environment = "linux"
 [[profiles.wsl-workstation.environments]]
 mise_environment = "linux"
 
+[[profiles.wsl-workstation.before_install]]
+program = "nix"
+args = ["profile", "install", "https://channels.nixos.org/nixos-25.11/nixexprs.tar.xz#wslu"]
+
 [profiles.apple-silicon]
 platform = "macos"
 arch = "aarch64"
