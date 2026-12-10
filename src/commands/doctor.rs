@@ -17,16 +17,24 @@ pub(crate) fn doctor(repo: &Path, cfg: &Config, profile: &str) -> Result<u8> {
     );
     let mut r = Runner::new(false);
     validate_repo(&mut r, repo, cfg, false)?;
-    for tool in ["git", "mise"] {
+    let uses_mise = cfg.profiles[profile].rebuild.is_none();
+    let tools: &[&str] = if uses_mise {
+        &["git", "mise"]
+    } else {
+        &["git"]
+    };
+    for tool in tools {
         r.capture(tool, [OsStr::new("--version")], None, &BTreeMap::new())
             .map_err(|_| Error(format!("{tool} is required and must be on PATH")))?;
         println!("{tool}: available");
     }
-    for e in selected_environments(cfg, profile)? {
-        println!(
-            "mise environment: {}",
-            e.mise_environment.as_deref().unwrap_or("base")
-        );
+    if uses_mise {
+        for e in selected_environments(cfg, profile)? {
+            println!(
+                "mise environment: {}",
+                e.mise_environment.as_deref().unwrap_or("base")
+            );
+        }
     }
     Ok(0)
 }

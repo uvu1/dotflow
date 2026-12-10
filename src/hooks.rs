@@ -11,6 +11,16 @@ pub fn expand(value: &str, repo: &Path, home: &Path, backend: &Path) -> String {
         .replace("{backend}", &backend.to_string_lossy())
 }
 pub fn run_hooks(r: &mut Runner, hooks: &[Hook], repo: &Path, backend: &Path) -> Result<()> {
+    run_hooks_in(r, hooks, repo, backend, None)
+}
+
+pub(crate) fn run_hooks_in(
+    r: &mut Runner,
+    hooks: &[Hook],
+    repo: &Path,
+    backend: &Path,
+    default_cwd: Option<&Path>,
+) -> Result<()> {
     let home = home_dir()?;
     for h in hooks {
         let args: Vec<_> = h
@@ -30,7 +40,7 @@ pub fn run_hooks(r: &mut Runner, hooks: &[Hook], repo: &Path, backend: &Path) ->
         r.inherit(
             &expand(&h.program, repo, &home, backend),
             &args,
-            cwd.as_deref(),
+            cwd.as_deref().or(default_cwd),
             &vars,
         )?;
     }

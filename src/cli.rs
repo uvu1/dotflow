@@ -1,7 +1,7 @@
-use crate::commands::{apply, check, doctor, dotfiles, init, status, update};
+use crate::commands::{apply, check, doctor, dotfiles, init, rebuild, status, update};
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::locator::resolve_repo;
+use crate::locator::{registered_environment, resolve_repo};
 use crate::mise::trust;
 use crate::platform::select_profile;
 use crate::process::Runner;
@@ -25,6 +25,9 @@ pub(crate) struct Cli {
 pub(crate) enum Cmd {
     Init {
         path: Option<PathBuf>,
+        /// Save this configured profile as the environment for this machine.
+        #[arg(long)]
+        env: Option<String>,
     },
     Root,
     Cd,
@@ -41,6 +44,11 @@ pub(crate) enum Cmd {
     },
     Apply {
         target: Vec<String>,
+    },
+    /// Apply the selected environment from the local worktree.
+    Rebuild {
+        #[arg(long)]
+        dry_run: bool,
     },
     Update {
         #[arg(long)]
@@ -67,18 +75,11 @@ pub(crate) enum CompletionShell {
     Powershell,
 }
 
-fn context(cli: &Cli) -> Result<(PathBuf, Config, String)> {
-    let repo = resolve_repo(cli.repo.clone())?;
-    let cfg = Config::load(&repo)?;
-    let profile = select_profile(&cfg, cli.profile.as_deref())?;
-    Ok((repo, cfg, profile))
-}
 pub fn run() -> Result<u8> {
     let matches = Cli::command().get_matches();
-    let profile_explicit = matches.value_source("profile").is_some();
     let cli = Cli::from_arg_matches(&matches).map_err(|e| Error(e.to_string()))?;
     match &cli.command {
-        Cmd::Init { path } => init::init(path.clone().or(cli.repo.clone())),
+        Cmd::Init { path, env } => init::init(path.clone().or(cli.repo.clone()), env.as_deref()),
         Cmd::Completion { shell } => {
             let mut c = Cli::command();
             generate(
@@ -105,24 +106,24 @@ pub fn run() -> Result<u8> {
             Ok(0)
         }
         _ => {
-            let (repo, cfg, profile) = context(&cli)?;
-            dispatch(&cli.command, &repo, &cfg, &profile, profile_explicit)
+            let repo = resolve_repo(cli.repo.clone())?;
+            let cfg = Config::load(&repo)?;
+            let requested = match &cli.profile {
+                Some(profile) => Some(profile.clone()),
+                None => registered_environment(&repo),
+            };
+            let profile = select_profile(&cfg, requested.as_deref())?;
+            dispatch(&cli, &repo, &cfg, &profile)
         }
     }
 }
-fn dispatch(
-    cmd: &Cmd,
-    repo: &Path,
-    cfg: &Config,
-    profile: &str,
-    profile_explicit: bool,
-) -> Result<u8> {
-    match cmd {
+fn dispatch(cli: &Cli, repo: &Path, cfg: &Config, profile: &str) -> Result<u8> {
+    match &cli.command {
         Cmd::Root | Cmd::Cd => {
             println!("{}", repo.display());
             Ok(0)
         }
-        Cmd::Add { target } => dotfiles::add(repo, cfg, profile, profile_explicit, target),
+        Cmd::Add { target } => dotfiles::add(repo, cfg, profile, cli.profile.is_some(), target),
         Cmd::Edit { target } => dotfiles::edit(repo, cfg, profile, target),
         Cmd::Apply { target } => {
             let mut r = Runner::new(false);
@@ -132,7 +133,8 @@ fn dispatch(
         }
         Cmd::Status { check } => status::status(repo, cfg, profile, *check),
         Cmd::Doctor => doctor::doctor(repo, cfg, profile),
-        Cmd::Update { dry_run } => update::update(repo, cfg, profile, profile_explicit, *dry_run),
+        Cmd::Rebuild { dry_run } => rebuild::rebuild(repo, cfg, profile, *dry_run),
+        Cmd::Update { dry_run } => update::update(repo, cfg, profile, *dry_run),
         _ => unreachable!(),
     }
 }

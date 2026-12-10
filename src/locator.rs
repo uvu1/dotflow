@@ -1,8 +1,10 @@
 use crate::error::{Error, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
 
 pub fn locator_path() -> Result<PathBuf> {
     #[cfg(windows)]
@@ -17,9 +19,54 @@ pub fn locator_path() -> Result<PathBuf> {
 pub fn home_dir() -> Result<PathBuf> {
     dirs::home_dir().ok_or_else(|| Error("home directory is unavailable".into()))
 }
-#[derive(Deserialize)]
-struct Locator {
-    repo: PathBuf,
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Locator {
+    pub repo: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+}
+
+impl Locator {
+    pub fn load(path: &Path) -> Result<Option<Self>> {
+        let content = match fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(Error(format!("cannot read {}: {e}", path.display()))),
+        };
+        let mut locator: Self = toml::from_str(&content)
+            .map_err(|e| Error(format!("invalid {}: {e}", path.display())))?;
+        locator.repo = fs::canonicalize(&locator.repo).unwrap_or(locator.repo);
+        Ok(Some(locator))
+    }
+
+    pub fn write(&self, path: &Path, replace: bool) -> Result<()> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| Error(format!("invalid locator path: {}", path.display())))?;
+        let content = toml::to_string(self).map_err(|e| Error(e.to_string()))?;
+        let write = || -> std::io::Result<()> {
+            fs::create_dir_all(parent)?;
+            let mut file = NamedTempFile::new_in(parent)?;
+            file.write_all(content.as_bytes())?;
+            if replace {
+                file.persist(path)?;
+            } else {
+                file.persist_noclobber(path)?;
+            }
+            Ok(())
+        };
+        write().map_err(|e| Error(format!("cannot write {}: {e}", path.display())))
+    }
+}
+
+pub(crate) fn registered_environment(repo: &Path) -> Option<String> {
+    // Repository resolution already validates the locator when using it to find the repo.
+    // An explicit repository can still be used if the locator cannot be read.
+    Locator::load(&locator_path().ok()?)
+        .ok()
+        .flatten()
+        .filter(|loc| loc.repo == repo)
+        .and_then(|loc| loc.environment)
 }
 pub fn resolve_repo_from(
     cli: Option<PathBuf>,
@@ -43,12 +90,13 @@ where
         p
     } else if let Some(p) = env_repo {
         p
-    } else if let Some(loc) = locator()?.filter(|p| p.exists()) {
-        let s = fs::read_to_string(&loc)
-            .map_err(|e| Error(format!("cannot read {}: {e}", loc.display())))?;
-        toml::from_str::<Locator>(&s)
-            .map_err(|e| Error(format!("invalid {}: {e}", loc.display())))?
-            .repo
+    } else if let Some(loc) = locator()?
+        .as_deref()
+        .map(Locator::load)
+        .transpose()?
+        .flatten()
+    {
+        loc.repo
     } else {
         fallback()?
     };

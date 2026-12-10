@@ -1,75 +1,42 @@
-use crate::commands::apply::apply;
+use super::{rebuild::apply_environment, stage};
 use crate::config::Config;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::git::validate_repo;
-use crate::hooks::run_hooks;
-use crate::mise::{mise_inherit, selected_environments, trust};
 use crate::platform::select_profile;
-use crate::process::{Runner, display_invocation};
+use crate::process::Runner;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-fn stage<T>(name: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
-    println!("==> {name}");
-    f().map_err(|e| Error(format!("stage {name} failed: {e}")))
-}
-pub(crate) fn update(
-    repo: &Path,
-    cfg: &Config,
-    profile: &str,
-    profile_explicit: bool,
-    dry: bool,
-) -> Result<u8> {
+pub(crate) fn update(repo: &Path, cfg: &Config, profile: &str, dry: bool) -> Result<u8> {
     let mut preflight = Runner::new(false);
     stage("preflight", || {
         validate_repo(&mut preflight, repo, cfg, true)?;
         preflight.capture("git", [OsStr::new("--version")], None, &BTreeMap::new())?;
-        preflight.capture("mise", [OsStr::new("--version")], None, &BTreeMap::new())?;
+        if cfg.profiles[profile].rebuild.is_none() {
+            preflight.capture("mise", [OsStr::new("--version")], None, &BTreeMap::new())?;
+        }
         Ok(())
     })?;
     let mut r = Runner::new(dry);
-    let branch = cfg.repository.branch.clone();
+    let branch = &cfg.repository.branch;
     stage("pull", || {
         let mut a = vec![OsString::from("-C"), repo.as_os_str().to_os_string()];
         a.extend(
-            ["pull", "--ff-only", "origin", &branch]
+            ["pull", "--ff-only", "origin", branch]
                 .into_iter()
                 .map(OsString::from),
         );
         r.inherit("git", a, None, &BTreeMap::new())
     })?;
-    let refreshed = if dry {
-        cfg.clone()
-    } else {
-        stage("reload config", || Config::load(repo))?
-    };
-    let selected = stage("select refreshed profile", || {
-        select_profile(&refreshed, profile_explicit.then_some(profile))
+    let refreshed = (!dry)
+        .then(|| stage("reload config", || Config::load(repo)))
+        .transpose()?;
+    let refreshed = refreshed.as_ref().unwrap_or(cfg);
+    stage("select refreshed profile", || {
+        select_profile(refreshed, Some(profile))
     })?;
-    let p = refreshed
-        .profiles
-        .get(&selected)
-        .ok_or_else(|| Error(format!("unknown profile: {selected}")))?;
-    let backend = repo.join(&refreshed.repository.mise_dir);
-    stage("after_sync hooks", || {
-        run_hooks(&mut r, &p.after_sync, repo, &backend)
-    })?;
-    stage("trust", || trust(&mut r, repo, &refreshed, &selected))?;
-    stage("apply", || apply(&mut r, repo, &refreshed, &selected, &[]))?;
-    stage("before_install hooks", || {
-        run_hooks(&mut r, &p.before_install, repo, &backend)
-    })?;
-    stage("install", || {
-        for e in selected_environments(&refreshed, &selected)? {
-            mise_inherit(&mut r, repo, &refreshed, e, &["install"])?;
-        }
-        Ok(())
-    })?;
-    if dry {
-        for i in &r.intended {
-            println!("{}", display_invocation(i));
-        }
-    }
+    apply_environment(&mut r, repo, refreshed, profile)?;
+    r.print_dry_run();
     Ok(0)
 }

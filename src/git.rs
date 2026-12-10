@@ -95,7 +95,12 @@ pub fn validate_repo(r: &mut Runner, repo: &Path, cfg: &Config, require_clean: b
     let status = git(
         r,
         repo,
-        &["status", "--porcelain=v1", "--untracked-files=all"],
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+        ],
     )?;
     if require_clean && !status.stdout.is_empty() {
         return Err(Error(format!(

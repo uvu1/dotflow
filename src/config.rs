@@ -49,6 +49,8 @@ pub struct Profile {
     pub add_environment: Option<String>,
     #[serde(default)]
     pub environments: Vec<Environment>,
+    /// When set, use these commands for rebuild/update in place of the mise workflow.
+    pub rebuild: Option<Vec<Hook>>,
     #[serde(default)]
     pub after_sync: Vec<Hook>,
     #[serde(default)]
@@ -99,6 +101,13 @@ impl Config {
             return Err(Error("repository branch and origin are required".into()));
         }
         for (name, profile) in &self.profiles {
+            if let Some(commands) = &profile.rebuild {
+                if commands.is_empty() || commands.iter().any(|c| c.program.trim().is_empty()) {
+                    return Err(Error(format!(
+                        "profile {name} requires nonempty rebuild commands and programs"
+                    )));
+                }
+            }
             if profile.arch.as_ref().is_some_and(|a| a.trim().is_empty()) {
                 return Err(Error(format!("profile {name} has an empty arch")));
             }

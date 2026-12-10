@@ -27,6 +27,13 @@ impl Runner {
             intended: vec![],
         }
     }
+    pub(crate) fn print_dry_run(&self) {
+        if self.dry_run {
+            for invocation in &self.intended {
+                println!("{}", display_invocation(invocation));
+            }
+        }
+    }
     fn prepare<I, S>(
         &mut self,
         program: &str,

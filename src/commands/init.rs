@@ -1,13 +1,14 @@
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::git::{git, remotes_equal};
-use crate::locator::{locator_path, resolve_repo_from};
-use crate::platform::{Platform, detected_platform};
+use crate::locator::{Locator, locator_path};
+use crate::platform::{Platform, detected_platform, select_profile};
 use crate::process::Runner;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub(crate) fn init(path: Option<PathBuf>) -> Result<u8> {
+pub(crate) fn init(path: Option<PathBuf>, environment: Option<&str>) -> Result<u8> {
     let repo = path.unwrap_or(std::env::current_dir().map_err(|e| Error(e.to_string()))?);
     let repo = fs::canonicalize(&repo)
         .map_err(|e| Error(format!("cannot access {}: {e}", repo.display())))?;
@@ -26,13 +27,13 @@ pub(crate) fn init(path: Option<PathBuf>) -> Result<u8> {
     let origin = git(&mut r, &repo, &["remote", "get-url", "origin"])?;
     let cfg_path = repo.join(".dotflow.toml");
     let loc = locator_path()?;
-    if loc.exists() {
-        let existing = resolve_repo_from(None, None, Some(loc.clone()), repo.clone())?;
-        if existing != repo {
+    let registered = Locator::load(&loc)?;
+    if let Some(existing) = &registered {
+        if existing.repo != repo {
             return Err(Error(format!(
                 "{} already registers {}; refusing to replace it",
                 loc.display(),
-                existing.display()
+                existing.repo.display()
             )));
         }
         if !cfg_path.exists() {
@@ -55,11 +56,32 @@ pub(crate) fn init(path: Option<PathBuf>) -> Result<u8> {
                 cfg_path.display()
             )));
         }
-        if !loc.exists() {
-            write_locator(&loc, &repo)?;
+        if let Some(name) = environment {
+            select_profile(&existing, Some(name))?;
         }
-        println!("registered {}", repo.display());
+        if registered.is_none()
+            || environment.is_some_and(|name| {
+                registered
+                    .as_ref()
+                    .and_then(|loc| loc.environment.as_deref())
+                    != Some(name)
+            })
+        {
+            Locator {
+                repo: repo.clone(),
+                environment: environment.map(str::to_owned),
+            }
+            .write(&loc, registered.is_some())?;
+        }
+        if let Some(name) = environment {
+            println!("registered {} with environment {name}", repo.display());
+        } else {
+            println!("registered {}", repo.display());
+        }
         return Ok(0);
+    }
+    if environment.is_some() {
+        return Err(Error(format!("init --env requires {}", cfg_path.display())));
     }
     let mise_dir = if repo.join("mise/mise.toml").exists() {
         PathBuf::from("mise")
@@ -89,11 +111,19 @@ pub(crate) fn init(path: Option<PathBuf>) -> Result<u8> {
             "\n[[profiles.{profile}.environments]]\nmise_environment = {name:?}\n"
         ));
     }
-    fs::write(&cfg_path, text)
+    fs::File::create_new(&cfg_path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
         .map_err(|e| Error(format!("cannot write {}: {e}", cfg_path.display())))?;
-    if let Err(e) = write_locator(&loc, &repo) {
-        let _ = fs::remove_file(&cfg_path);
-        return Err(e);
+    if let Err(e) = (Locator {
+        repo: repo.clone(),
+        environment: None,
+    })
+    .write(&loc, false)
+    {
+        if !Locator::load(&loc).is_ok_and(|loc| loc.is_some_and(|loc| loc.repo == repo)) {
+            let _ = fs::remove_file(&cfg_path);
+            return Err(e);
+        }
     }
     println!("registered {}", repo.display());
     Ok(0)
@@ -133,15 +163,6 @@ fn choose_init_environments(platform: Platform, names: &[String]) -> Vec<String>
     } else {
         selected
     }
-}
-fn write_locator(loc: &Path, repo: &Path) -> Result<()> {
-    let parent = loc
-        .parent()
-        .ok_or_else(|| Error(format!("invalid locator path: {}", loc.display())))?;
-    fs::create_dir_all(parent)
-        .map_err(|e| Error(format!("cannot create {}: {e}", parent.display())))?;
-    fs::write(loc, format!("repo = {:?}\n", repo.to_string_lossy()))
-        .map_err(|e| Error(format!("cannot write {}: {e}", loc.display())))
 }
 
 #[cfg(test)]
